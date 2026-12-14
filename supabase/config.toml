@@ -1,0 +1,4 @@
+project_id = "nora-ai-assistant"
+
+[functions.web-tool]
+verify_jwt = false
