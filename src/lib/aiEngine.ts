@@ -3,10 +3,18 @@ export interface ChatMessage {
   content: string;
 }
 import type { DeviceSpec } from '@/lib/device';
+import { webSearch, webRead, formatSearchForModel, formatPageForModel } from '@/lib/webTool';
 
 export interface EngineResult {
   text: string;
   engine: string;
+  toolCalls?: ToolCall[];
+}
+
+export interface ToolCall {
+  tool: 'search' | 'read' | 'terminal';
+  summary: string;
+  detail?: string;
 }
 
 const TIMEOUT_MS = 20000;
@@ -16,7 +24,14 @@ Kurallar:
 - Her zaman Türkçe yanıt ver (kullanıcı başka dilde yazarsa o dilde yanıt verebilirsin).
 - Yanıtlarını Markdown ile biçimlendir: madde işaretleri, **kalın** vurgular, gerektiğinde kod blokları kullan.
 - Net, doğru ve yardımcı ol. Bilmediğin şeyde bunu dürüstçe söyle.
-- Selamlamalara sıcak ve kişisel yanıt ver.`;
+- Selamlamalara sıcak ve kişisel yanıt ver.
+- Eğer sana [web_search sonucu] veya [web_read: ...] ile güncel bilgi verilirse, yanıtını bu bilgiye dayandır ve hangi kaynaktan aldığını belirt.`;
+
+const TOOL_HINT = `\n\nAşağıdaki araçlara erişimin var, gerekiyorsa kullan:
+- web_search: "<sorgu>" — güncel bilgi gerektiğinde internette arar
+- web_read: "<adres>" — belirli bir sayfanın içeriğini okur
+- terminal: "<komut>" — kullanıcının cihazında güvenli tanı komutları çalıştırır (help, sysinfo, uname -a, cpu, mem, free -h, gpu, battery, network, screen, date)
+Yalnızca gerçekten gerekliyse aracı kullan, gerekmiyorsa doğrudan yanıtla.`;
 
 async function fetchWithTimeout(url: string, options: RequestInit): Promise<Response> {
   const controller = new AbortController();
@@ -119,7 +134,6 @@ type Intent =
   | 'joke'
   | 'math'
   | 'help'
-  | 'weather'
   | 'identity';
 
 function detectIntent(input: string): Intent | null {
@@ -135,7 +149,6 @@ function detectIntent(input: string): Intent | null {
   if (/(ne yapabilirsin|neler yapabilirsin|özelliklerin|yeteneklerin|kim olduğun|nasıl kullanırım)/.test(t)) return 'capabilities';
   if (/(şaka|fıkra|espri|gülme|komik)/.test(t)) return 'joke';
   if (/^[\s\d+\-*/().,^%]+$/.test(t) || /(kaç eder|hesapla|toplam|çarpım|çarp|topla|çıkar|böl)/.test(t)) return 'math';
-  if (/(hava durumu|yağmur|sıcaklık|hava nasıl)/.test(t)) return 'weather';
   return null;
 }
 
@@ -219,7 +232,7 @@ export function localBrain(
     case 'capabilities':
       return {
         engine: 'Yerel Beyin',
-        text: `Yapabildiklerim:\n\n- **Sohbet**: her konuda Türkçe konuşabilirim\n- **Cihaz tanıma**: telefon, bilgisayar ya da tabletini otomatik tanırım\n- **Matematik**: "12 * 45 + 3" gibi hesaplar yaparım\n- **Saat ve tarih**: anında söyleyebilirim\n- **Şakalar**: ruh halini iyi etmek için buradayım\n- **Kod ve bilgi**: internete bağlanabildiğim zaman daha geniş konularda yanıtlarım`,
+        text: `Yapabildiklerim:\n\n- **Sohbet**: her konuda Türkçe konuşabilirim\n- **İnternette arama ve sayfa okuma**: güncel soruları araçlarımla araştırırım\n- **Terminal**: cihazında güvenli tanı komutları çalıştırabilirim (yardımcı panelde kendin de deneyebilirsin)\n- **Cihaz tanıma**: telefon, bilgisayar ya da tabletini otomatik tanırım\n- **Matematik**: "12 * 45 + 3" gibi hesaplar yaparım\n- **Saat ve tarih**: anında söyleyebilirim\n- **Şakalar**: ruh halini iyi etmek için buradayım`,
       };
     case 'joke':
       return { engine: 'Yerel Beyin', text: pickJoke(Date.now()) };
@@ -229,13 +242,44 @@ export function localBrain(
       if (result) return { engine: 'Yerel Beyin', text: `Hesapladım: ${result}` };
       return { engine: 'Yerel Beyin', text: 'Hesaplamaya çalıştım ama ifadeyi anlayamadım. Örneğin "12 * 45 + 3" gibi yazabilirsin.' };
     }
-    case 'weather':
-      return {
-        engine: 'Yerel Beyin',
-        text: 'Canlı hava durumu verisi çekemiyorum çünkü hiçbir şey indirmeden ve anahtar kullanmadan çalışıyorum. Ama cihazındaki tarayıcıda "hava durumu" araması yaparsan anında bulabilirsin. Başka nasıl yardımcı olabilirim?',
-      };
     default:
       return null;
+  }
+}
+
+/* ---------- Tool-use loop: let the model decide when to search/read ---------- */
+
+interface ToolRequest {
+  tool: 'web_search' | 'web_read' | 'terminal';
+  argument: string;
+}
+
+function parseToolRequest(text: string): ToolRequest | null {
+  const m = text.match(/^\s*(web_search|web_read|terminal)\s*:\s*["“](.+?)["”]\s*$/s);
+  if (!m) return null;
+  const argument = m[2].trim();
+  if (!argument) return null;
+  return { tool: m[1] as ToolRequest['tool'], argument };
+}
+
+async function executeTool(req: ToolRequest, spec: DeviceSpec | null, summary: string, calls: ToolCall[]): Promise<string> {
+  try {
+    if (req.tool === 'web_search') {
+      calls.push({ tool: 'search', summary: req.argument });
+      const results = await webSearch(req.argument);
+      return formatSearchForModel(results);
+    }
+    if (req.tool === 'web_read') {
+      calls.push({ tool: 'read', summary: req.argument });
+      const page = await webRead(req.argument);
+      return formatPageForModel(page);
+    }
+    calls.push({ tool: 'terminal', summary: req.argument });
+    const { runTerminalCommand } = await import('@/lib/terminal');
+    return `[terminal: ${req.argument}]\n${runTerminalCommand(req.argument, spec, summary).output}`;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'araç hatası';
+    return `[araç hatası: ${req.tool}] ${msg}. Lütfen bu aracı tekrar denemeden doğrudan yanıt ver.`;
   }
 }
 
@@ -246,11 +290,15 @@ export async function askAI(
   history: ChatMessage[],
   deviceSpec: DeviceSpec | null,
   deviceSummaryText: string,
+  onToolCall?: (call: ToolCall) => void,
 ): Promise<EngineResult> {
   const local = localBrain(prompt, deviceSpec, deviceSummaryText);
   if (local) return local;
 
-  const messages: ChatMessage[] = [{ role: 'system', content: SYSTEM_PROMPT }];
+  const toolCalls: ToolCall[] = [];
+  const messages: ChatMessage[] = [
+    { role: 'system', content: SYSTEM_PROMPT + TOOL_HINT },
+  ];
   if (deviceSpec) {
     messages.push({
       role: 'system',
@@ -260,16 +308,45 @@ export async function askAI(
   messages.push(...history.slice(-10));
   messages.push({ role: 'user', content: prompt });
 
-  for (const endpoint of OPENAI_COMPATIBLE_ENDPOINTS) {
-    const result = await tryOpenAiCompatible(endpoint, messages);
-    if (result) return result;
+  // Weather questions get a forced live search: the local brain cannot answer them
+  if (/(hava durumu|yağmur|sıcaklık|hava nasıl)/i.test(prompt)) {
+    try {
+      const results = await webSearch(`${prompt} hava durumu`);
+      toolCalls.push({ tool: 'search', summary: `${prompt} (hava durumu araması)` });
+      onToolCall?.(toolCalls[toolCalls.length - 1]);
+      messages.push({
+        role: 'user',
+        content: `[web_search sonucu]\n${results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}\n   ${r.snippet}`).join('\n')}\n\nBu sonuçlara dayanarak hava durumu sorusunu yanıtla.`,
+      });
+    } catch {
+      // fall through: the model answers without live data
+    }
+  }
+
+  // Up to 3 tool rounds: model may answer with a tool request instead of a final answer
+  for (let round = 0; round < 3; round++) {
+    let result: EngineResult | null = null;
+    for (const endpoint of OPENAI_COMPATIBLE_ENDPOINTS) {
+      result = await tryOpenAiCompatible(endpoint, messages);
+      if (result) break;
+    }
+    if (!result) break;
+
+    const toolReq = parseToolRequest(result.text);
+    if (!toolReq) return { ...result, toolCalls: toolCalls.length > 0 ? toolCalls : undefined };
+
+    const output = await executeTool(toolReq, deviceSpec, deviceSummaryText, toolCalls);
+    onToolCall?.(toolCalls[toolCalls.length - 1]);
+    messages.push({ role: 'assistant', content: result.text });
+    messages.push({ role: 'user', content: output });
   }
 
   const simple = await tryGetFallback(`${SYSTEM_PROMPT}\n\nKullanıcı: ${prompt}\nNORA:`);
-  if (simple) return simple;
+  if (simple) return { ...simple, toolCalls: toolCalls.length > 0 ? toolCalls : undefined };
 
   return {
     engine: 'Yerel Beyin (çevrimdışı)',
+    toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
     text: 'Şu anda internet tabanlı modellerime ulaşamadım, bu yüzden yerel beynimle yanıt verdim ama bu soruyu tam anlayamadım. Lütfen sorunuzu biraz farklı ifade eder misin? Örneğin "hava durumu", "saat kaç", "12*45 hesapla" ya da genel bir sohbet sorusu sorabilirsin.',
   };
 }

@@ -49,22 +49,27 @@ interface DdgResult {
   snippet: string;
 }
 
-function parseDdgHtml(html: string): DdgResult[] {
+function parseBingHtml(html: string): DdgResult[] {
   const results: DdgResult[] = [];
-  const snips = [...html.matchAll(/<a[^>]*class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)];
-  let i = 0;
-  for (const m of html.matchAll(/<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)) {
-    if (i >= 8) break;
-    let url = m[1];
-    const uddg = url.match(/uddg=([^&]+)/);
-    if (uddg) url = decodeURIComponent(uddg[1]);
+  for (const m of html.matchAll(/<li class="b_algo"[\s\S]*?<h2><a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a><\/h2>([\s\S]*?)(?=<li class="b_algo"|<\/ol|$)/g)) {
+    if (results.length >= 8) break;
+    let url = decodeEntities(m[1]);
+    const bingWrap = url.match(/[?&]u=a1([A-Za-z0-9_-]+)/);
+    if (bingWrap) {
+      try {
+        const decoded = atob(bingWrap[1].replace(/-/g, '+').replace(/_/g, '/'));
+        if (/^https?:\/\//i.test(decoded)) url = decoded;
+      } catch {
+        // keep original url
+      }
+    }
     if (!/^https?:\/\//i.test(url)) continue;
+    const snippetMatch = m[3].match(/<p class="b_lineclamp[^"]*"[^>]*>([\s\S]*?)<\/p>/);
     results.push({
       title: stripTags(m[2]).slice(0, 150),
       url,
-      snippet: snips[i] ? stripTags(snips[i][1]).slice(0, 300) : "",
+      snippet: snippetMatch ? stripTags(snippetMatch[1]).slice(0, 300) : "",
     });
-    i++;
   }
   return results;
 }
@@ -91,30 +96,16 @@ async function doSearch(query: string): Promise<Response> {
   let html: string;
   try {
     const res = await fetchWithLimit(
-      `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`,
+      `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=tr&count=10`,
       headers,
     );
-    if (!res.ok) return fail(`DuckDuckGo ${res.status} döndü`, 502);
+    if (!res.ok) return fail(`Arama motoru ${res.status} döndü`, 502);
     html = await res.text();
   } catch {
     return fail("Arama motoruna ulaşılamadı", 502);
   }
 
-  const results = parseDdgHtml(html);
-  if (results.length === 0) {
-    try {
-      const lite = await fetchWithLimit(
-        `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(q)}`,
-        headers,
-      );
-      if (lite.ok) {
-        const results2 = parseDdgHtml(await lite.text());
-        if (results2.length > 0) return json({ results: results2 });
-      }
-    } catch {
-      // fall through
-    }
-  }
+  const results = parseBingHtml(html);
   return json({ results });
 }
 
@@ -166,8 +157,11 @@ async function doRead(url: string): Promise<Response> {
     html.match(/<article[\s\S]*?<\/article>/i) ??
     html.match(/<main[\s\S]*?<\/main>/i) ??
     html.match(/<body[\s\S]*?<\/body>/i) ??
-    html;
-  const text = stripTags(bodyMatch[0]).slice(0, 6000);
+    null;
+  const bodyHtml = bodyMatch ? bodyMatch[0] : html;
+  let text = stripTags(bodyHtml).slice(0, 8000);
+  if (text.length < 200) text = stripTags(html).slice(0, 8000);
+  if (!text) return fail("Sayfada okunabilir metin bulunamadı", 422);
 
   return json({ title, url: parsed.href, text });
 }
