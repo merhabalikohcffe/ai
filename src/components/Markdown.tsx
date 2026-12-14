@@ -13,13 +13,13 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const key = `${keyPrefix}-i${i++}`;
     if (token.startsWith('**')) {
       nodes.push(
-        <strong key={key} className="font-semibold text-white">
+        <strong key={key} className="font-semibold text-inherit">
           {token.slice(2, -2)}
         </strong>,
       );
     } else if (token.startsWith('`')) {
       nodes.push(
-        <code key={key} className="rounded bg-slate-800/80 px-1.5 py-0.5 text-[0.85em] text-cyan-300">
+        <code key={key} className="rounded bg-black/[0.06] px-1.5 py-0.5 text-[0.85em] text-rose-600 dark:bg-white/10 dark:text-rose-300">
           {token.slice(1, -1)}
         </code>,
       );
@@ -32,7 +32,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
             href={linkMatch[2]}
             target="_blank"
             rel="noopener noreferrer"
-            className="text-cyan-400 underline decoration-cyan-400/40 underline-offset-2 hover:text-cyan-300"
+            className="text-blue-600 underline decoration-blue-400/40 underline-offset-2 hover:text-blue-500 dark:text-blue-400"
           >
             {linkMatch[1]}
           </a>,
@@ -40,7 +40,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
       }
     } else {
       nodes.push(
-        <em key={key} className="italic">
+        <em key={key} className="italic text-inherit">
           {token.slice(1, -1)}
         </em>,
       );
@@ -61,9 +61,9 @@ export default function Markdown({ text }: { text: string }) {
       const lang = newlineIdx > -1 ? segment.slice(0, newlineIdx).trim() : '';
       const code = newlineIdx > -1 ? segment.slice(newlineIdx + 1) : segment;
       blocks.push(
-        <div key={`code-${segIndex}`} className="my-3 overflow-hidden rounded-xl border border-slate-700 bg-slate-900">
+        <div key={`code-${segIndex}`} className="my-3 overflow-hidden rounded-xl border border-black/10 bg-[#0d0d0d]">
           {lang && (
-            <div className="border-b border-slate-700 bg-slate-800/60 px-3 py-1 text-xs text-slate-400">{lang}</div>
+            <div className="border-b border-white/10 bg-white/5 px-3 py-1 text-xs text-slate-400">{lang}</div>
           )}
           <pre className="overflow-x-auto p-3 text-sm text-slate-200">
             <code>{code.replace(/\n$/, '')}</code>
@@ -83,10 +83,10 @@ export default function Markdown({ text }: { text: string }) {
       blocks.push(
         <ListTag
           key={key}
-          className={`my-2 space-y-1 pl-5 ${ordered ? 'list-decimal' : 'list-disc'} marker:text-cyan-500`}
+          className={`my-2 space-y-1 pl-5 ${ordered ? 'list-decimal' : 'list-disc'} marker:text-black/40 dark:marker:text-white/40`}
         >
           {items.map((item, idx) => (
-            <li key={`${key}-li${idx}`} className="text-slate-200">{renderInline(item, `${key}-li${idx}`)}</li>
+            <li key={`${key}-li${idx}`} className="text-inherit">{renderInline(item, `${key}-li${idx}`)}</li>
           ))}
         </ListTag>,
       );
@@ -117,7 +117,7 @@ export default function Markdown({ text }: { text: string }) {
           const level = headingMatch[1].length;
           const sizes = ['text-xl', 'text-lg', 'text-base', 'text-base'];
           blocks.push(
-            <div key={key} className={`mt-4 mb-1 font-semibold text-white ${sizes[level - 1]}`}>
+            <div key={key} className={`mt-4 mb-1 font-semibold text-inherit ${sizes[level - 1]}`}>
               {renderInline(headingMatch[2], key)}
             </div>,
           );
@@ -125,7 +125,7 @@ export default function Markdown({ text }: { text: string }) {
           if (blocks.length > 0 || segIndex > 0) blocks.push(<div key={key} className="h-2" />);
         } else {
           blocks.push(
-            <p key={key} className="leading-relaxed text-slate-200">
+            <p key={key} className="leading-relaxed text-inherit">
               {renderInline(line, key)}
             </p>,
           );
