@@ -65,7 +65,6 @@ async function tryOpenAiCompatible(
         body: JSON.stringify({
           model: endpoint.model,
           messages,
-          temperature: 0.7,
           referrer: 'nora-ai-assistant',
         }),
       });
