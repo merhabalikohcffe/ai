@@ -4,7 +4,7 @@ export interface TerminalResult {
   output: string;
 }
 
-type FullRunner = (spec: DeviceSpec | null, summary: string, arg: string) => Promise<TerminalResult> | TerminalResult;
+type FullRunner = (spec: DeviceSpec | null, summary: string, arg: string) => TerminalResult;
 
 const HELP_LINES = `Kullanılabilir güvenli komutlar:
   help              Bu listeyi gösterir
@@ -32,8 +32,6 @@ function fmtBattery(spec: DeviceSpec | null): string {
   const state = spec.battery.charging ? 'şarj oluyor' : 'şarjda değil';
   return `%${spec.battery.level} (${state})`;
 }
-
-type FullRunner = (spec: DeviceSpec | null, summary: string, arg: string) => Promise<TerminalResult> | TerminalResult;
 
 const RUNNERS: Record<string, FullRunner> = {
   help: () => ({ output: HELP_LINES }),

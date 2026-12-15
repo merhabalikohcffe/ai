@@ -2,11 +2,13 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import {
   Bot, User, Plus, Trash2, Copy, Check, Send, Loader2,
   Sun, Moon, PanelLeftClose, PanelLeftOpen, Sparkles, Cpu, Settings2,
+  TerminalSquare, Globe, Search, X, ChevronRight, Wrench,
 } from 'lucide-react';
 import Markdown from '@/components/Markdown';
 import { supabase } from '@/lib/supabase';
 import { getDeviceSpec, deviceSummary, DeviceSpec } from '@/lib/device';
-import { askAI, ChatMessage as AiChatMessage, EngineResult } from '@/lib/aiEngine';
+import { askAI, ChatMessage as AiChatMessage, EngineResult, ToolCall } from '@/lib/aiEngine';
+import { runTerminalCommand, TERMINAL_SUGGESTIONS } from '@/lib/terminal';
 
 interface ChatSession {
   id: string;
@@ -19,6 +21,12 @@ interface UiMessage {
   content: string;
   engine?: string;
   isError?: boolean;
+  toolCalls?: ToolCall[];
+}
+
+interface TermLine {
+  cmd?: string;
+  text: string;
 }
 
 export default function App() {
@@ -32,8 +40,16 @@ export default function App() {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem('nora-theme') === 'dark');
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 768);
+  const [termOpen, setTermOpen] = useState(false);
+  const [termLines, setTermLines] = useState<TermLine[]>([
+    { text: 'NORA korumalı terminali. Komutlar için: help' },
+  ]);
+  const [termInput, setTermInput] = useState('');
+  const [activity, setActivity] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const termEndRef = useRef<HTMLDivElement>(null);
+  const termInputRef = useRef<HTMLInputElement>(null);
 
   const specRef = useRef<DeviceSpec | null>(null);
   const summaryRef = useRef<string>('');
@@ -76,7 +92,8 @@ export default function App() {
         data.map((m) => ({
           role: m.role as 'user' | 'assistant',
           content: m.content,
-          engine: (m.meta as { engine?: string } | null)?.engine,
+          engine: (m.meta as { engine?: string; toolCalls?: ToolCall[] } | null)?.engine,
+          toolCalls: (m.meta as { toolCalls?: ToolCall[] } | null)?.toolCalls ?? undefined,
         })),
       );
     } else {
@@ -92,6 +109,29 @@ export default function App() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, thinking]);
+
+  useEffect(() => {
+    termEndRef.current?.scrollIntoView({ block: 'end' });
+  }, [termLines, termOpen]);
+
+  const runTermCommand = useCallback(() => {
+    const cmd = termInput.trim();
+    if (!cmd) return;
+    setTermInput('');
+    if (cmd.toLowerCase() === 'clear') {
+      setTermLines([]);
+      return;
+    }
+    const { output } = runTerminalCommand(cmd, specRef.current, summaryRef.current);
+    setTermLines((prev) => [...prev, { cmd, text: '' }, { text: output || '(çıktı yok)' }]);
+  }, [termInput]);
+
+  const handleTermKey = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      runTermCommand();
+    }
+  };
 
   const newChat = useCallback(() => {
     setActiveSession(null);
@@ -142,17 +182,32 @@ export default function App() {
         content: m.content,
       }));
 
-      const result: EngineResult = await askAI(text, historyForAi, specRef.current, summaryRef.current);
+      const result: EngineResult = await askAI(
+        text,
+        historyForAi,
+        specRef.current,
+        summaryRef.current,
+        (call) => {
+          setActivity(
+            call.tool === 'search'
+              ? `İnternette arıyor: “${call.summary}”`
+              : call.tool === 'read'
+                ? `Sayfayı okuyor: ${call.summary}`
+                : `Terminalde çalıştırıyor: ${call.summary}`,
+          );
+        },
+      );
+      setActivity(null);
 
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', content: result.text, engine: result.engine },
+        { role: 'assistant', content: result.text, engine: result.engine, toolCalls: result.toolCalls },
       ]);
       await supabase.from('chat_messages').insert({
         session_id: sessionId,
         role: 'assistant',
         content: result.text,
-        meta: { engine: result.engine },
+        meta: { engine: result.engine, toolCalls: result.toolCalls ?? null },
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Bilinmeyen hata';
@@ -309,6 +364,19 @@ export default function App() {
               </button>
             </div>
           )}
+          <div className="ml-auto flex items-center gap-1">
+            <button
+              onClick={() => setTermOpen(!termOpen)}
+              className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium transition ${
+                termOpen
+                  ? 'bg-[#1f1f1f] text-white dark:bg-white dark:text-[#1f1f1f]'
+                  : 'border border-black/10 text-black/60 hover:bg-black/5 dark:border-white/15 dark:text-white/70 dark:hover:bg-white/10'
+              }`}
+              aria-label="Terminal panelini aç/kapat"
+            >
+              <TerminalSquare className="h-3.5 w-3.5" /> Terminal
+            </button>
+          </div>
         </header>
 
         {/* Messages */}
@@ -369,6 +437,28 @@ export default function App() {
                             <Cpu className="h-3 w-3" /> {m.engine}
                           </span>
                         )}
+                        {m.toolCalls && m.toolCalls.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {m.toolCalls.map((tc, i) => (
+                              <span
+                                key={i}
+                                className="flex max-w-[280px] items-center gap-1 truncate rounded-full bg-black/[0.05] px-2 py-0.5 text-[11px] text-black/50 dark:bg-white/[0.08] dark:text-white/50"
+                                title={tc.summary}
+                              >
+                                {tc.tool === 'search' ? (
+                                  <Search className="h-3 w-3 shrink-0" />
+                                ) : tc.tool === 'read' ? (
+                                  <Globe className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <TerminalSquare className="h-3 w-3 shrink-0" />
+                                )}
+                                <span className="truncate">
+                                  {tc.tool === 'search' ? 'Arama' : tc.tool === 'read' ? 'Sayfa' : 'Terminal'}: {tc.summary}
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         {!m.isError && (
                           <button
                             onClick={() => copyMessage(m.content, idx)}
@@ -390,10 +480,17 @@ export default function App() {
                 <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-black/10 bg-white dark:border-white/15 dark:bg-[#303030]">
                   <Bot className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                 </div>
-                <div className="flex items-center gap-1 pt-2">
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:0ms] dark:bg-white/30" />
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:150ms] dark:bg-white/30" />
-                  <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:300ms] dark:bg-white/30" />
+                <div className="flex flex-col gap-1.5 pt-2">
+                  <div className="flex items-center gap-1">
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:0ms] dark:bg-white/30" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:150ms] dark:bg-white/30" />
+                    <span className="h-2 w-2 animate-bounce rounded-full bg-black/30 [animation-delay:300ms] dark:bg-white/30" />
+                  </div>
+                  {activity && (
+                    <span className="flex items-center gap-1.5 text-[12px] text-black/50 dark:text-white/50">
+                      <Wrench className="h-3.5 w-3.5 animate-pulse" /> {activity}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -424,11 +521,81 @@ export default function App() {
               </button>
             </div>
             <p className="mt-2 text-center text-[11px] text-black/35 dark:text-white/35">
-              NORA hiçbir şey indirmeden çalışır · Cihazın otomatik tanınır · Sohbetlerin kaydedilir
+              NORA hiçbir şey indirmeden çalışır · İnternette arayabilir · Cihazın otomatik tanınır
             </p>
           </div>
         </div>
       </main>
+
+      {/* Terminal panel */}
+      <aside
+        className={`${
+          termOpen ? 'w-80' : 'w-0'
+        } shrink-0 overflow-hidden border-l border-black/[0.08] bg-[#0d1117] transition-all duration-300 dark:border-white/10`}
+      >
+        <div className="flex h-full w-80 flex-col">
+          <div className="flex items-center justify-between border-b border-white/10 px-3 py-2">
+            <div className="flex items-center gap-2 text-white/80">
+              <TerminalSquare className="h-4 w-4" />
+              <span className="text-[13px] font-medium">NORA Terminali</span>
+              <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] text-emerald-400">güvenli mod</span>
+            </div>
+            <button
+              onClick={() => setTermOpen(false)}
+              className="rounded p-1 text-white/50 transition hover:bg-white/10 hover:text-white/80"
+              aria-label="Terminali kapat"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3 font-mono text-[12px] leading-relaxed">
+            {termLines.map((l, i) => (
+              <div key={i} className="whitespace-pre-wrap break-words text-white/80">
+                {l.cmd !== undefined ? (
+                  <span className="text-emerald-400">
+                    <ChevronRight className="mr-1 inline h-3 w-3" />
+                    {l.cmd}
+                  </span>
+                ) : (
+                  <span className="text-white/70">{l.text}</span>
+                )}
+              </div>
+            ))}
+            <div ref={termEndRef} />
+          </div>
+
+          <div className="border-t border-white/10 p-2">
+            <div className="flex items-center gap-2 overflow-x-auto pb-1.5">
+              {TERMINAL_SUGGESTIONS.map((s) => (
+                <button
+                  key={s}
+                  onClick={() => {
+                    setTermInput(s);
+                    termInputRef.current?.focus();
+                  }}
+                  className="shrink-0 rounded-full border border-white/15 px-2 py-0.5 font-mono text-[11px] text-white/60 transition hover:bg-white/10 hover:text-white/90"
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-2 rounded-lg bg-white/[0.06] px-3 py-2">
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <input
+                ref={termInputRef}
+                value={termInput}
+                onChange={(e) => setTermInput(e.target.value)}
+                onKeyDown={handleTermKey}
+                placeholder="komut yaz… (help)"
+                spellCheck={false}
+                autoComplete="off"
+                className="flex-1 bg-transparent font-mono text-[12px] text-white/90 placeholder-white/30 outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      </aside>
     </div>
   );
 }
